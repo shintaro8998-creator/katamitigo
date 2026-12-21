@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-トヨタレンタカー「片道GO!」新着チェッカー（愛知発 → 大阪返却）
+トヨタレンタカー「片道GO!」新着チェッカー（見たい区間は ROUTES で設定）
 新しい車が掲載されたら Discord に通知します。
 
 使い方:
@@ -63,8 +63,17 @@ from bs4 import BeautifulSoup  # noqa: E402
 # ===== 設定 =====
 DISCORD_WEBHOOK_URL = ""            # 空のままでOK（初回に画面で聞きます）
 CHECK_INTERVAL_MINUTES = 5          # チェック間隔（分）。短くしすぎないでください
-DEPARTURE_KEYWORDS = ["愛知県"]      # 出発店舗の所在地に含まれる言葉
-RETURN_KEYWORDS = ["大阪"]          # 返却店舗名に含まれる言葉（大阪・新大阪の両方に一致）
+# 見たい区間: (表示名, 出発側の言葉, 返却側の言葉)
+#   出発側は「出発店舗名＋所在地」、返却側は「返却店舗名」に、どれか1つが含まれていれば対象
+#   ※愛知の店は「トヨタレンタリース愛知」と「トヨタレンタリース名古屋」の2社があります
+AICHI_RETURN = ["愛知", "名古屋"]
+ROUTES = [
+    ("愛知→大阪", ["愛知県"], ["大阪"]),  # 大阪・新大阪の両方
+    ("愛知→トヨタモビリティサービス", ["愛知県"], ["トヨタモビリティサービス"]),
+    ("トヨタモビリティサービス→愛知", ["トヨタモビリティサービス"], AICHI_RETURN),
+    ("愛知→京都", ["愛知県"], ["京都"]),
+    ("京都→愛知", ["京都府"], AICHI_RETURN),
+]
 NOTIFY_ON_FIRST_RUN = True          # 初回起動時、今出ている車も通知するか
 # ================
 
@@ -203,9 +212,17 @@ def parse_cars(soup):
     return cars
 
 
+def route_of(car):
+    """見たい区間に当てはまれば区間の表示名を、当てはまらなければ None を返す。"""
+    dep = car["dep_shop"] + " " + car["dep_area"]
+    for name, dep_words, ret_words in ROUTES:
+        if any(w in dep for w in dep_words) and any(w in car["ret"] for w in ret_words):
+            return name
+    return None
+
+
 def is_target(car):
-    return (any(k in car["dep_area"] for k in DEPARTURE_KEYWORDS)
-            and any(k in car["ret"] for k in RETURN_KEYWORDS))
+    return route_of(car) is not None
 
 
 def format_car(car):
@@ -272,15 +289,21 @@ def check_once():
     first_run = seen is None
     new_keys = [k for k in targets if first_run or k not in seen]
     log(f"全{len(all_cars)}台（うち受付終了{closed_count}台）。"
-        f"愛知→大阪 受付中 {len(targets)}台、受付終了 {closed_targets}台（新着 {len(new_keys)}台）")
+        f"見たい区間 受付中 {len(targets)}台、受付終了 {closed_targets}台（新着 {len(new_keys)}台）")
     if closed_count == 0:
         log(f"※受付終了の車が1台も見つかりませんでした。見分けに失敗しているかもしれないので、"
             f"ページで受付終了の車があるなら {debug.name} を送ってください")
 
     if new_keys and (not first_run or NOTIFY_ON_FIRST_RUN):
-        title = "🆕 片道GO! 愛知→大阪 に新しい車が出ました" if not first_run \
-            else "📋 片道GO! 愛知→大阪 現在の掲載車"
-        body = "\n\n".join(format_car(targets[k]) for k in new_keys)
+        title = "🆕 片道GO! に新しい車が出ました" if not first_run \
+            else "📋 片道GO! 現在の掲載車"
+        sections = []
+        for name, _, _ in ROUTES:
+            keys = [k for k in new_keys if route_of(targets[k]) == name]
+            if keys:
+                sections.append(f"__**【{name}】**__")
+                sections.extend(format_car(targets[k]) for k in keys)
+        body = "\n\n".join(sections)
         footer = ("予約は電話のみ。24時間2,200円／48時間4,400円（免責補償料は別）。"
                   f"台数限定なのでお早めに。\n{PAGE_URL}")
         send_discord(f"{title}\n\n{body}\n\n{footer}")
